@@ -220,6 +220,19 @@
   .vrow.on .vn::after { content: " ✓ been"; font-family: var(--sans); font-weight: 500; font-size: 11px; color: var(--green); }
   .vis-btn { margin-top: 4px; border: 1px solid var(--line); background: #fff; color: var(--muted); border-radius: 999px; padding: 2px 10px; font: 500 11.5px var(--sans); cursor: pointer; }
   .vis-btn.on { background: var(--green-soft); color: var(--green); border-color: #b9ccb9; }
+  .file.drag { background: var(--green-soft); border-color: var(--green); }
+  .file { text-align: center; padding: 14px; }
+  .psrow { display: flex; gap: 8px; }
+  .psrow input { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; font: 15px var(--sans); color: var(--ink); }
+  .psrow .ok { margin: 0; padding: 0 18px; }
+  .ps-been-l { display: inline-block; margin-top: 8px; font-size: 13px; color: var(--green); cursor: pointer; }
+  .ps-msg { min-height: 18px; margin: 6px 2px 0; }
+  .ps-item { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+  .ps-item b { font-family: var(--serif); font-size: 15px; display: block; }
+  .ps-item small { color: var(--muted); font-size: 12px; }
+  .ps-item .ok { margin: 0; white-space: nowrap; }
+  .basket { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .basket .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 0 0 6px; }
   .backup { margin-top: 8px; } .backup .ok { margin: 0 8px 0 0; }
   .saveWarn { color: var(--maroon); }
   .rv-bar { display: grid; grid-template-columns: 1fr 1.4fr 1fr 1fr; gap: 10px; }
@@ -281,13 +294,16 @@
       <div class="row">
         <div><label class="f" for="pname">Name</label><input type="text" id="pname" placeholder="e.g. Divya" required></div>
         <div>
-          <label class="f">Google saved places (.csv, one or more)</label>
-          <label class="file"><span id="fileLabel">Choose your Takeout CSV files…</span><input type="file" id="pfile" accept=".csv" multiple></label>
+          <label class="f">Google Takeout file (optional)</label>
+          <label class="file" id="dropZone"><span id="fileLabel">Drop your Takeout .zip here, or click to choose</span><input type="file" id="pfile" accept=".zip,.csv" multiple></label>
         </div>
         <button class="btn" type="submit">Add to the table</button>
       </div>
+      <label class="f" style="margin-top:16px">Or search for places to add (no Google file needed)</label>
+      <div class="psearch" id="addSearch"></div>
+      <div class="basket" id="basket"></div>
       <div class="err" id="addErr"></div>
-      <p class="hint">Export from <a href="https://takeout.google.com" target="_blank" rel="noopener">Google Takeout</a> → Saved. Places are sorted into restaurants, cafés, bars, sights, parks, shops and so on automatically.</p>
+      <p class="hint">Get your Google list at <a href="https://takeout.google.com" target="_blank" rel="noopener">takeout.google.com</a>: choose only <b>Saved</b>, export, then drop the .zip above. No need to unzip it. Or skip Google and search for places instead.</p>
       <p class="hint" id="saveNote"></p>
       <div class="backup" id="backupRow">
         <button type="button" class="ok" id="bkDownload">Download backup</button>
@@ -352,6 +368,8 @@
     <div class="vis-wrap">
       <div class="ins-card" id="vStats"></div>
       <div class="ins-card">
+        <label class="f">Add a place you've been or want to try</label>
+        <div class="psearch" id="visSearch" style="margin-bottom:14px"></div>
         <div class="rv-bar" style="grid-template-columns:1.4fr 1fr 1fr;margin-bottom:10px">
           <input type="text" id="vSearch" placeholder="Search your places…">
           <select id="vCat" aria-label="Category"></select>
@@ -1045,7 +1063,7 @@ const cuisineFromText = t => { t = t.trim().toLowerCase(); if (!t) return ""; fo
 const cuiCell = p => p.cat === "restaurant"
   ? `<input class="rv-cui" list="cuisineList" value="${esc(cuiDisplay(p.cuisine))}" placeholder="pick or type…">` : `<span class="dash">—</span>`;
 const showCui = () => ["", "restaurant"].includes($("rvCat").value);
-const srcLabel = p => p.src === "you" ? "✓ checked by you" : p.src === "guess" ? "guessed" : "hand-tagged";
+const srcLabel = p => p.src === "you" ? "✓ checked by you" : p.src === "guess" ? "guessed" : p.src === "osm" ? "from map data" : "hand-tagged";
 
 function renderReview(resetPerson) {
   $("review").hidden = !editable().length;
@@ -1324,6 +1342,174 @@ function renderTogether() {
       <div class="cmp-key">${sel.map(per => `<span><i style="background:${colour(per)}"></i>${esc(per.name)}</span>`).join("")}</div></div>` : ""}`;
 }
 
+const FILE_PROMPT = "Drop your Takeout .zip here, or click to choose";
+/* ---------- Zip reader: drop the Google Takeout .zip without unzipping it ---------- */
+const u16 = (dv, o) => dv.getUint16(o, true), u32 = (dv, o) => dv.getUint32(o, true);
+async function readZip(file, want = /(^|\/)Saved\/[^/]+\.csv$/i) {
+  if (typeof DecompressionStream === "undefined") throw new Error("This browser can't open zip files here. Unzip it and choose the CSV files from the Saved folder instead.");
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 70000)).arrayBuffer());
+  let e = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) if (u32(tail, i) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error(`"${file.name}" doesn't look like a valid zip file.`);
+  let count = u16(tail, e + 10), cdSize = u32(tail, e + 12), cdOff = u32(tail, e + 16);
+  if (cdOff === 0xFFFFFFFF || count === 0xFFFF) {   // zip64 (very large exports)
+    const loc = e - 20;
+    if (loc >= 0 && u32(tail, loc) === 0x07064b50) {
+      const z = Number(tail.getBigUint64(loc + 8, true)), rec = new DataView(await file.slice(z, z + 56).arrayBuffer());
+      count = Number(rec.getBigUint64(32, true)); cdSize = Number(rec.getBigUint64(40, true)); cdOff = Number(rec.getBigUint64(48, true));
+    }
+  }
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer()), dec = new TextDecoder(), entries = [];
+  for (let n = 0, q = 0; n < count && q + 46 <= cd.byteLength && u32(cd, q) === 0x02014b50; n++) {
+    const method = u16(cd, q + 10), csize = u32(cd, q + 20), nl = u16(cd, q + 28), xl = u16(cd, q + 30), cl = u16(cd, q + 32), off = u32(cd, q + 42);
+    entries.push({ name: dec.decode(new Uint8Array(cd.buffer, q + 46, nl)), method, csize, off }); q += 46 + nl + xl + cl;
+  }
+  const out = [];
+  for (const en of entries.filter(x => want.test(x.name))) {
+    const lh = new DataView(await file.slice(en.off, en.off + 30).arrayBuffer());
+    const start = en.off + 30 + u16(lh, 26) + u16(lh, 28), raw = file.slice(start, start + en.csize);
+    let buf;
+    if (en.method === 0) buf = await raw.arrayBuffer();
+    else if (en.method === 8) buf = await new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+    else continue;
+    out.push({ name: en.name.split("/").pop().replace(/\.csv$/i, ""), text: dec.decode(buf) });
+  }
+  return out;
+}
+
+/* ---------- Search and add places (OpenStreetMap: free, no key) ---------- */
+let lastOsm = 0;
+async function osmSearch(q) {
+  const wait = lastOsm + 1100 - Date.now();   // the free service asks for at most one request per second
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastOsm = Date.now();
+  const r = await fetch("https://nominatim.openstreetmap.org/search?" + new URLSearchParams({
+    q, format: "jsonv2", limit: "6", addressdetails: "1", extratags: "1", "accept-language": "en",
+    viewbox: "-74.27,40.92,-73.69,40.49", bounded: "0" }));   // nudges results toward NYC without excluding other cities
+  if (!r.ok) throw new Error("The place search is busy. Try again in a moment.");
+  return r.json();
+}
+function osmCategory(r) {
+  const c = r.category, t = r.type, pick = (m, d) => m[t] ?? d;
+  if (c === "amenity") return pick({ restaurant: "restaurant", fast_food: "restaurant", food_court: "street", cafe: "cafe", bar: "bar", pub: "bar", biergarten: "bar", nightclub: "bar", ice_cream: "dessert", marketplace: "street" }, "things");
+  if (c === "shop") return pick({ bakery: "cafe", coffee: "cafe", tea: "cafe", pastry: "dessert", confectionery: "dessert", chocolate: "dessert", ice_cream: "dessert", deli: "restaurant" }, "shopping");
+  if (c === "tourism") return pick({ viewpoint: "outdoors", hotel: "other", hostel: "other", guest_house: "other", apartment: "other" }, "things");
+  if (c === "leisure") return pick({ park: "outdoors", garden: "outdoors", nature_reserve: "outdoors", playground: "outdoors", pitch: "outdoors", marina: "outdoors", beach_resort: "outdoors" }, "things");
+  if (c === "natural") return "outdoors";
+  if (c === "historic") return "things";
+  if (c === "boundary") return ["national_park", "protected_area"].includes(t) ? "outdoors" : "other";
+  return "";
+}
+const OSM_CUISINE = { japanese: "japanese", ramen: "japanese", sushi: "japanese", udon: "japanese", pizza: "pizza", italian: "italian", pasta: "italian", chinese: "chinese", dim_sum: "chinese",
+  hotpot: "chinese", noodle: "chinese", taiwanese: "chinese", cantonese: "chinese", sichuan: "chinese", thai: "thai", vietnamese: "vietnamese", korean: "korean", indian: "indian", pakistani: "indian",
+  nepalese: "indian", sri_lankan: "indian", bangladeshi: "indian", mexican: "mexican", taco: "mexican", burger: "american", american: "american", steak_house: "american", bbq: "american", deli: "american",
+  sandwich: "american", chicken: "american", mediterranean: "mediterranean", greek: "mediterranean", turkish: "mediterranean", lebanese: "mediterranean", middle_eastern: "mediterranean",
+  kebab: "mediterranean", falafel: "mediterranean", french: "french", ethiopian: "ethiopian", eritrean: "ethiopian", malaysian: "sea", indonesian: "sea", filipino: "sea", burmese: "sea", singaporean: "sea" };
+function cuisineFromOSM(tag) {
+  const t = (tag || "").split(";")[0].trim().toLowerCase(); if (!t) return "";
+  return OSM_CUISINE[t] || t.replace(/_/g, " ");   // anything else becomes its own custom cuisine
+}
+
+// Which neighbourhood is a coordinate in? Uses the official NYC shapes already on the page.
+let NTA_GEO = null;
+function ntaGeo() {
+  if (NTA_GEO) return NTA_GEO;
+  NTA_GEO = MAPDATA.map(([id, name, , d]) => {
+    const rings = []; let ring = null, x = 0, y = 0, b = [1e9, 1e9, -1e9, -1e9];
+    for (const m of d.matchAll(/([Mlz])(-?\d+)?(?: (-?\d+))?/g)) {
+      if (m[1] === "M") { x = +m[2]; y = +m[3]; ring = [[x, y]]; }
+      else if (m[1] === "l") { x += +m[2]; y += +m[3]; ring.push([x, y]); }
+      else if (ring) { rings.push(ring); ring = null; }
+    }
+    rings.forEach(r => r.forEach(([a, c]) => { b = [Math.min(b[0], a), Math.min(b[1], c), Math.max(b[2], a), Math.max(b[3], c)]; }));
+    return { id, name, rings, b };
+  });
+  return NTA_GEO;
+}
+function hoodFromLatLng(lat, lng) {
+  const px = (lng + 74.3) * Math.cos(40.75 * Math.PI / 180) * 10000, py = (40.95 - lat) * 10000;
+  let hit = null;
+  for (const n of ntaGeo()) {
+    if (px < n.b[0] || px > n.b[2] || py < n.b[1] || py > n.b[3]) continue;
+    let inside = false;
+    for (const r of n.rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const [xi, yi] = r[i], [xj, yj] = r[j];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    if (inside) { hit = n; break; }
+  }
+  if (!hit) {   // shoreline slivers: accept the nearest shape within about 150 m
+    let best = 15 * 15;
+    for (const n of ntaGeo()) {
+      if (px < n.b[0] - 15 || px > n.b[2] + 15 || py < n.b[1] - 15 || py > n.b[3] + 15) continue;
+      for (const r of n.rings) for (const [x, y] of r) { const d = (x - px) ** 2 + (y - py) ** 2; if (d < best) { best = d; hit = n; } }
+    }
+  }
+  if (!hit) return "";
+  const area = AREAS.find(a => a.name === NTA_AREA[hit.id]);
+  return area ? area.hoods[0] : hit.name;
+}
+function placeFromOSM(r, been) {
+  const name = r.name || (r.display_name || "").split(",")[0], a = r.address || {}, x = r.extratags || {};
+  const k = KNOWN.get(norm(name)), lat = +r.lat, lng = +r.lon;
+  let cat = k ? k.cat : (osmCategory(r) || heuristic(name, "").cat);
+  let cuisine = k ? k.cuisine : (cuisineFromOSM(x.cuisine) || inferCuisine(norm(name)));
+  let hood = hoodFromLatLng(lat, lng) || a.suburb || a.neighbourhood || a.city || a.town || "";
+  const fix = CORR[norm(name)];
+  if (fix) { cat = fix.cat; cuisine = fix.cuisine; if (fix.hood != null) hood = fix.hood; }
+  const tagPrice = k && k.price != null ? (k.price <= 4 ? COST_BY_LEVEL[k.price] : k.price) : null;
+  const pl = { name, list: "Added by search", note: "", cat, cuisine, hood, visited: !!been || !!VISITED[norm(name)], src: fix ? "you" : k ? "known" : "osm",
+    tagPrice, csvCost: false, cost: null, est: false, rating: null, count: 1,
+    url: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(name + " " + lat + "," + lng) };
+  recost(pl); return pl;
+}
+const osmAddress = r => { const a = r.address || {}; return [a.road ? (a.house_number ? a.house_number + " " : "") + a.road : "", a.suburb || a.neighbourhood, a.city || a.town || a.village].filter(Boolean).join(", "); };
+
+// A reusable search box. onAdd(place) returns "" on success or a message to show.
+function mountPlaceSearch(root, { withBeen, onAdd }) {
+  root.innerHTML = `<div class="psrow"><input type="text" class="ps-q" placeholder="e.g. Katz's Delicatessen, or add a city: Ramen Danbo Tokyo" aria-label="Search for a place"><button type="button" class="ok ps-go">Search</button></div>
+    ${withBeen ? `<label class="ps-been-l"><input type="checkbox" class="ps-been"> I've been here</label>` : ""}<div class="ps-msg hint"></div><div class="ps-res"></div>`;
+  const q = root.querySelector(".ps-q"), res = root.querySelector(".ps-res"), msg = root.querySelector(".ps-msg");
+  let results = [];
+  async function go() {
+    const text = q.value.trim(); if (text.length < 2) return;
+    msg.textContent = "Searching…"; res.innerHTML = "";
+    try {
+      results = await osmSearch(text);
+      msg.textContent = results.length ? "" : "Nothing found. Try adding the city, like “Ramen Danbo Tokyo”.";
+      res.innerHTML = results.map((r, i) => {
+        const nm = r.name || (r.display_name || "").split(",")[0], cu = (r.extratags || {}).cuisine;
+        return `<div class="ps-item"><div><b>${esc(nm)}</b><small>${esc((r.type || "").replace(/_/g, " "))}${cu ? " · " + esc(cu.replace(/_/g, " ").replace(/;/g, ", ")) : ""} · ${esc(osmAddress(r))}</small></div><button type="button" class="ok ps-add" data-i="${i}">Add</button></div>`;
+      }).join("");
+    } catch (err) { msg.textContent = "Couldn't search right now: " + err.message; }
+  }
+  root.querySelector(".ps-go").addEventListener("click", go);
+  q.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(); } });   // Enter must not submit the surrounding form
+  res.addEventListener("click", e => {
+    const b = e.target.closest(".ps-add"); if (!b || b.disabled) return;
+    const been = root.querySelector(".ps-been");
+    const problem = onAdd(placeFromOSM(results[+b.dataset.i], been && been.checked));
+    if (problem) { msg.textContent = problem; return; }
+    b.textContent = "Added ✓"; b.disabled = true; msg.textContent = "";
+  });
+}
+const basket = [];
+function renderBasket() {
+  $("basket").innerHTML = basket.map((p, i) => `<span class="chip">${CATEGORIES[p.cat].icon} ${esc(p.name)}<button type="button" data-i="${i}" aria-label="Remove ${esc(p.name)}">×</button></span>`).join("");
+}
+function mountSearchBoxes() {
+  mountPlaceSearch($("addSearch"), { onAdd: place => {
+    if (basket.some(b => norm(b.name) === norm(place.name))) return "Already added.";
+    basket.push(place); renderBasket(); return "";
+  } });
+  mountPlaceSearch($("visSearch"), { withBeen: true, onAdd: place => {
+    const per = visPerson(); if (!per) return "Add a person first.";
+    if (per.places.some(x => norm(x.name) === norm(place.name))) return "That place is already in your list.";
+    per.places.push(place); if (place.visited) rememberVisited(place.name, true);
+    save(); queueSync(per); renderAll(); return "";
+  } });
+}
+
 /* ---------- Events ---------- */
 if (typeof document !== "undefined" && document.getElementById("cuisines")) {
   $("cuisines").addEventListener("click", e => {
@@ -1402,19 +1588,31 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
   $("rvPersona").addEventListener("change", e => { review.pid = e.target.value; renderReview(true); });
   ["rvSearch", "rvFilter", "rvCat"].forEach(id => $(id).addEventListener("input", () => { review.limit = 60; renderReview(); }));
   $("rvMore").addEventListener("click", () => { review.limit += 60; renderReview(); });
+  const dz = $("dropZone");
+  ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("drag"); }));
+  ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("drag"); }));
+  dz.addEventListener("drop", e => { if (e.dataTransfer.files.length) { $("pfile").files = e.dataTransfer.files; $("pfile").dispatchEvent(new Event("change")); } });
+  $("basket").addEventListener("click", e => { const b = e.target.closest("button[data-i]"); if (b) { basket.splice(+b.dataset.i, 1); renderBasket(); } });
   $("pfile").addEventListener("change", e => {
-    const f = [...e.target.files]; $("fileLabel").textContent = f.length ? f.map(x => x.name).join(", ") : "Choose your Takeout CSV files…";
+    const f = [...e.target.files]; $("fileLabel").textContent = f.length ? f.map(x => x.name).join(", ") : FILE_PROMPT;
   });
   $("addForm").addEventListener("submit", async e => {
     e.preventDefault(); $("addErr").textContent = "";
     const name = $("pname").value.trim(), files = [...$("pfile").files];
-    if (!files.length) { $("addErr").textContent = "Please choose at least one CSV file."; return; }
+    if (!files.length && !basket.length) { $("addErr").textContent = "Drop a Google Takeout file, or search for a few places to add."; return; }
     try {
       let places = [];
-      for (const f of files) places = places.concat(buildPlaces(parseCSV(await f.text()), f.name.replace(/\.csv$/i, "")));
-      if (!places.length) throw new Error("No places found. Is this a Google Takeout saved-places CSV?");
+      for (const f of files) {
+        if (/\.zip$/i.test(f.name)) {
+          const inner = await readZip(f);
+          if (!inner.length) throw new Error(`No saved lists found in "${f.name}". When you export from Google Takeout, choose only "Saved".`);
+          for (const x of inner) places = places.concat(buildPlaces(parseCSV(x.text), x.name));
+        } else places = places.concat(buildPlaces(parseCSV(await f.text()), f.name.replace(/\.csv$/i, "")));
+      }
+      places = places.concat(basket);
+      if (!places.length) throw new Error("No places found. Is this a Google Takeout file?");
       await addPerson(name, places); review.pid = state.personas[state.personas.length - 1].id; renderAll();
-      $("addForm").reset(); $("fileLabel").textContent = "Choose your Takeout CSV files…";
+      $("addForm").reset(); $("fileLabel").textContent = FILE_PROMPT; basket.length = 0; renderBasket(); mountSearchBoxes();
       $("mood").scrollIntoView({ behavior: "smooth" });
     } catch (err) { $("addErr").textContent = err.message; }
   });
@@ -1438,7 +1636,7 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
   const hm = location.hash.match(/g=([A-Za-z0-9-]{8,40})/);
   if (SB_ON) { if (hm) setGroup(hm[1]); else state.group = readJSON(GROUP_KEY, "") || ""; }
   state.personas = online() ? [] : state.localPersonas;
-  buildMap(); renderCats(); renderBudget(); renderAll();
+  mountSearchBoxes(); buildMap(); renderCats(); renderBudget(); renderAll();
   if (online()) {
     loadGroup();
     setInterval(() => { if (!document.hidden && !(document.activeElement && document.activeElement.closest && document.activeElement.closest("#review"))) loadGroup(); }, 45000);
