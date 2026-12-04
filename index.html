@@ -1651,7 +1651,7 @@ function mountSearchBoxes() {
 if (typeof document !== "undefined" && document.getElementById("cuisines")) {
   $("cuisines").addEventListener("click", e => {
     const b = e.target.closest(".cuisine"); if (!b) return;
-    const k = b.dataset.k; state.cuisines.has(k) ? state.cuisines.delete(k) : state.cuisines.add(k);
+    const k = b.dataset.k, was = state.cuisines.has(k); state.cuisines.clear(); if (!was) state.cuisines.add(k);   // one cuisine at a time
     renderCuisines(); renderPersonas();
   });
   $("cats").addEventListener("click", e => {
