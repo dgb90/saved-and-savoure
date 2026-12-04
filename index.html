@@ -222,6 +222,8 @@
   .vis-btn.on { background: var(--green-soft); color: var(--green); border-color: #b9ccb9; }
   .file.drag { background: var(--green-soft); border-color: var(--green); }
   .file { text-align: center; padding: 14px; }
+  .vis-filter { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; margin: 0 0 16px; }
+  .vis-filter .tb-label { margin: 0; }
   .vloc { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 18px; }
   .vloc select { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font: 14px var(--sans); color: var(--ink); max-width: 100%; }
   .vloc .vl-note { flex-basis: 100%; margin: 2px 4px 0; }
@@ -323,8 +325,8 @@
     <div class="cats mood-cats" id="cats"></div>
     <div class="toolbar">
       <div class="box wide" id="cuiBox"><div class="tb-label">Cuisine</div><div class="cuisines" id="cuisines"></div></div>
-      <div class="box" id="visBox"><div class="tb-label">Been there?</div>
-        <div class="seg" id="visTabs"><button type="button" class="sg on" data-v="">Any</button><button type="button" class="sg" data-v="new">Not yet</button><button type="button" class="sg" data-v="been">Been there</button></div></div>
+      <div class="box" id="visBox"><div class="tb-label">Show</div>
+        <div class="seg vis-seg" id="visTabs"></div></div>
       <div class="box budget" id="budBox">
         <div class="head"><div class="amt">$<span id="amt">45</span> <small>/ person</small></div><div class="mood" id="mood-text"></div></div>
         <input type="range" id="budget" min="10" max="150" step="5" value="45" aria-label="Budget per person">
@@ -368,16 +370,16 @@
       <p>Tick the places you've visited. Your count updates instantly, and you can ask for picks from places you've been or somewhere new.</p>
     </div>
     <div class="tg-people" id="visPeople"></div>
+    <p class="hint" id="vSaveNote" style="text-align:center;margin:0 0 12px"></p>
     <div class="vloc" id="vLoc"></div>
     <div class="vis-wrap">
       <div class="ins-card" id="vStats"></div>
       <div class="ins-card">
         <label class="f">Add a place you've been or want to try</label>
         <div class="psearch" id="visSearch" style="margin-bottom:14px"></div>
-        <div class="rv-bar" style="grid-template-columns:1.4fr 1fr 1fr;margin-bottom:10px">
+        <div class="rv-bar" style="grid-template-columns:1.4fr 1fr;margin-bottom:10px">
           <input type="text" id="vSearch" placeholder="Search your places…">
           <select id="vCat" aria-label="Category"></select>
-          <select id="vStatus" aria-label="Status"><option value="">All</option><option value="new">Not yet</option><option value="been">Been there</option></select>
         </div>
         <div class="vlist" id="vList"></div>
         <div style="text-align:center;margin-top:10px"><button class="btn" id="vMore" type="button" hidden>Show more</button></div>
@@ -1010,6 +1012,17 @@ function renderBudget() {
   const el = $("budget"); $("amt").textContent = state.budget; $("mood-text").textContent = moodFor(state.budget);
   el.style.setProperty("--fill", ((state.budget - el.min) / (el.max - el.min) * 100) + "%");
 }
+/* ---------- One "been there" filter shared by every section ---------- */
+const VIS_OPTS = [["", "All places"], ["been", "Places I've been to"], ["new", "Places I've not been to"]];
+const visOK = p => !state.visit || (state.visit === "been" ? !!p.visited : !p.visited);
+function syncVisControls() {
+  document.querySelectorAll(".vis-seg").forEach(el => {
+    el.innerHTML = VIS_OPTS.map(([v, l]) => `<button type="button" class="sg${state.visit === v ? " on" : ""}" data-v="${v}">${l}</button>`).join("");
+  });
+}
+function setVisNote(t) { const el = $("vSaveNote"); if (el) el.textContent = t; }
+const SAVED_NOTE = "Your marks are saved to the group. Anyone with the link sees them, and your own list stays in sync.";
+function visNoteIdle() { setVisNote(state.group && online() ? SAVED_NOTE : "Saved on this device only. Start or join a group to keep it online and share it."); }
 function renderPersonas() { renderPersonasCore(); renderTogether(); renderInsights(); renderVisitedStats(); }
 function renderPersonasCore() {
   const food = CATEGORIES[state.category].food;
@@ -1171,15 +1184,19 @@ function setGroup(code) {
   try { history.replaceState(null, "", code ? "#g=" + code : location.pathname + location.search); } catch (e) {}
 }
 const pendingSync = new Map(); let syncTimer = null, lastSig = "";
+async function flushSync() {
+  let ok = true;
+  for (const p of [...pendingSync.values()]) {
+    try { await rpc("update_persona", { p_code: state.group, p_id: p.id, p_token: tokens[p.id], p_places: compact(p.places) }); pendingSync.delete(p.id); }
+    catch (e) { ok = false; groupMsg("Couldn't save your changes: " + e.message); }
+  }
+  if (ok) { groupMsg(""); visNoteIdle(); }
+  else { setVisNote("Couldn't save yet. Retrying…"); clearTimeout(syncTimer); syncTimer = setTimeout(flushSync, 6000); }   // keep trying until it goes through
+}
 function queueSync(per) {
   if (!per.remote || !isMine(per)) return;
-  pendingSync.set(per.id, per); clearTimeout(syncTimer);
-  syncTimer = setTimeout(async () => {
-    for (const p of [...pendingSync.values()]) {
-      try { await rpc("update_persona", { p_code: state.group, p_id: p.id, p_token: tokens[p.id], p_places: compact(p.places) }); pendingSync.delete(p.id); }
-      catch (e) { groupMsg("Couldn't save your changes: " + e.message); }
-    }
-  }, 1200);
+  pendingSync.set(per.id, per); clearTimeout(syncTimer); setVisNote("Saving…");
+  syncTimer = setTimeout(flushSync, 1200);
 }
 async function loadGroup() {
   if (!online() || pendingSync.size) return;   // never overwrite edits that haven't been saved yet
@@ -1340,6 +1357,7 @@ function toggleVisited(per, i, value) {
   renderPersonas();   // picks, insights and the counts all update straight away
 }
 function renderVisitedStats() {
+  if (!pendingSync.size) visNoteIdle();
   const own = editable(); $("visited").hidden = !own.length; if (!own.length) return;
   const per = visPerson(); state.visPerson = per.id;
   renderLoc(per);
@@ -1360,8 +1378,8 @@ function renderVisited(reset) {
     vstate.limit = 80;
   }
   renderVisitedStats();
-  const q = $("vSearch").value.trim().toLowerCase(), cat = $("vCat").value, st = $("vStatus").value;
-  const rows = per.places.map((p, i) => ({ p, i })).filter(({ p }) => p.cat !== "other" && (!q || p.name.toLowerCase().includes(q)) && (!cat || p.cat === cat) && inLocation(p) && (!st || (st === "been" ? p.visited : !p.visited)));
+  const q = $("vSearch").value.trim().toLowerCase(), cat = $("vCat").value;
+  const rows = per.places.map((p, i) => ({ p, i })).filter(({ p }) => p.cat !== "other" && (!q || p.name.toLowerCase().includes(q)) && (!cat || p.cat === cat) && inLocation(p) && visOK(p));
   const shown = rows.slice(0, vstate.limit);
   $("vList").innerHTML = shown.map(({ p, i }) => `<label class="vrow ${p.visited ? "on" : ""}" data-i="${i}"><input type="checkbox" ${p.visited ? "checked" : ""}>
     <span><span class="vn">${esc(p.name)}</span><span class="vm">${CATEGORIES[p.cat].icon} ${esc(CATEGORIES[p.cat].label)}${p.cat === "restaurant" && p.cuisine ? " · " + esc(ci(p.cuisine).label) : ""}${p.hood && p.hood !== "Various" ? " · " + esc(p.hood) : ""}</span></span></label>`).join("")
@@ -1383,13 +1401,13 @@ function renderInsights() {
   const sec = $("insights"), pers = state.personas;
   sec.hidden = !pers.length; if (!pers.length) return;
   if (!pers.some(p => String(p.id) === String(state.insight))) state.insight = (pers.find(isMine) || pers[0]).id;
-  const per = pers.find(p => String(p.id) === String(state.insight));
-  $("insPeople").innerHTML = pers.length > 1 ? pers.map((p, i) => `<button type="button" class="tg-chip ${p === per ? "on" : ""}" data-id="${p.id}">
+  const base = pers.find(p => String(p.id) === String(state.insight)), per = { ...base, places: base.places.filter(visOK) };
+  $("insPeople").innerHTML = pers.length > 1 ? pers.map((p, i) => `<button type="button" class="tg-chip ${p === base ? "on" : ""}" data-id="${p.id}">
     <span class="avatar mini" style="background:${AVATAR_COLORS[i % AVATAR_COLORS.length]}">${esc(p.name.charAt(0).toUpperCase())}</span>${esc(p.name)}</button>`).join("") : "";
-  const sig = per.id + "|" + JSON.stringify(per.places.map(p => [p.cat, p.cuisine, p.hood, p.cost, p.count, p.list]));
+  const sig = state.visit + "|" + per.id + "|" + JSON.stringify(per.places.map(p => [p.cat, p.cuisine, p.hood, p.cost, p.count, p.list]));
   if (sig === insSig) return; insSig = sig;
   const I = insights(per), tot = I.all.length;
-  if (!tot) { $("insBody").innerHTML = `<div class="empty big">No sorted places yet for ${esc(per.name)}.</div>`; return; }
+  if (!tot) { $("insBody").innerHTML = `<div class="empty big">${state.visit ? `No ${state.visit === "been" ? "visited" : "unvisited"} places for ${esc(per.name)} yet.` : `No sorted places yet for ${esc(per.name)}.`}</div>`; return; }
   const money = v => v == null ? "–" : "$" + Math.round(v);
   const bmax = Math.max(1, ...I.bands.map(b => b[1])), boroTot = I.boros.reduce((a, b) => a + b[1], 0);
   $("insBody").innerHTML = `
@@ -1653,16 +1671,20 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
     }
     state.personas = state.personas.filter(p => String(p.id) !== b.dataset.id); save(); renderAll();
   });
-  $("visTabs").addEventListener("click", e => {
-    const b = e.target.closest(".sg"); if (!b) return;
-    state.visit = b.dataset.v; document.querySelectorAll("#visTabs .sg").forEach(x => x.classList.toggle("on", x === b)); renderPersonas();
+  const visBar = '<div class="vis-filter"><span class="tb-label">Show</span><div class="seg vis-seg"></div></div>';
+  ["tgPeople", "insPeople", "vLoc"].forEach(id => $(id).insertAdjacentHTML("beforebegin", visBar));
+  syncVisControls();
+  document.addEventListener("click", e => {
+    const b = e.target.closest(".vis-seg .sg"); if (!b) return;
+    state.visit = b.dataset.v; syncVisControls(); insSig = ""; vstate.limit = 80; renderPersonas(); renderVisited();
   });
+  window.addEventListener("beforeunload", e => { if (pendingSync.size) { e.preventDefault(); e.returnValue = ""; } });   // don't lose marks that haven't saved yet
   $("visPeople").addEventListener("click", e => { const b = e.target.closest(".tg-chip"); if (!b) return; state.visPerson = b.dataset.id; renderVisited(true); });
   $("vList").addEventListener("change", e => {
     const row = e.target.closest(".vrow"); if (!row || !e.target.matches("input")) return;
     toggleVisited(visPerson(), +row.dataset.i, e.target.checked); row.classList.toggle("on", e.target.checked);
   });
-  ["vSearch", "vCat", "vStatus"].forEach(id => $(id).addEventListener("input", () => { vstate.limit = 80; renderVisited(); }));
+  ["vSearch", "vCat"].forEach(id => $(id).addEventListener("input", () => { vstate.limit = 80; renderVisited(); }));
   $("vLoc").addEventListener("click", e => {
     const b = e.target.closest("[data-p]"); if (!b) return;
     vstate.preset = b.dataset.p === "nyc"; vstate.country = vstate.state = vstate.city = ""; vstate.limit = 80; renderVisited();
