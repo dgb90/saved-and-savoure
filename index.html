@@ -222,6 +222,9 @@
   .vis-btn.on { background: var(--green-soft); color: var(--green); border-color: #b9ccb9; }
   .file.drag { background: var(--green-soft); border-color: var(--green); }
   .file { text-align: center; padding: 14px; }
+  .vloc { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 18px; }
+  .vloc select { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font: 14px var(--sans); color: var(--ink); max-width: 100%; }
+  .vloc .vl-note { flex-basis: 100%; margin: 2px 4px 0; }
   .psrow { display: flex; gap: 8px; }
   .psrow input { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; font: 15px var(--sans); color: var(--ink); }
   .psrow .ok { margin: 0; padding: 0 18px; }
@@ -365,6 +368,7 @@
       <p>Tick the places you've visited. Your count updates instantly, and you can ask for picks from places you've been or somewhere new.</p>
     </div>
     <div class="tg-people" id="visPeople"></div>
+    <div class="vloc" id="vLoc"></div>
     <div class="vis-wrap">
       <div class="ins-card" id="vStats"></div>
       <div class="ins-card">
@@ -1157,7 +1161,7 @@ async function rpc(fn, args) {
   return t ? JSON.parse(t) : null;
 }
 // What leaves the device: no raw notes, only a favourite/avoid flag, so private comments stay private.
-const compact = places => places.map(p => ({ name: p.name, list: p.list, cat: p.cat, cuisine: p.cuisine, hood: p.hood, cost: p.cost, est: p.est, tagPrice: p.tagPrice,
+const compact = places => places.map(p => ({ name: p.name, list: p.list, cat: p.cat, cuisine: p.cuisine, hood: p.hood, geo: p.geo, cost: p.cost, est: p.est, tagPrice: p.tagPrice,
   csvCost: p.csvCost, rating: p.rating, count: p.count, visited: !!p.visited, src: p.src, url: p.url, note: noteScore(p.note) === 1 ? "favorite" : noteScore(p.note) === 0 ? "avoid" : "" }));
 const groupMsg = m => { const el = $("groupMsg"); if (el) el.textContent = m || ""; };
 const inviteLink = () => location.href.split("#")[0] + "#g=" + state.group;
@@ -1216,7 +1220,118 @@ function renderGroup() {
 }
 
 /* ---------- Been-there tracker ---------- */
-const vstate = { limit: 80 };
+const vstate = { limit: 80, preset: false, country: "", state: "", city: "", forPerson: null };
+
+/* ---------- Where is each place? Takeout has no coordinates, so we infer it ---------- */
+// Order: a searched place's own address, then a place-name label outside NYC, then the list's name (e.g. "Tokyo"), then neighbourhood, then words in the title.
+const CITY_TABLE = `New York City|New York|United States: new york city, new york, nyc, ny, manhattan, brooklyn, queens, bronx, the bronx, staten island
+Jersey City|New Jersey|United States: jersey city, jc
+Hoboken|New Jersey|United States: hoboken
+Newark|New Jersey|United States: newark
+Weehawken|New Jersey|United States: weehawken
+Los Angeles|California|United States: los angeles, la
+San Francisco|California|United States: san francisco, sf, bay area
+San Diego|California|United States: san diego
+Chicago|Illinois|United States: chicago
+Boston|Massachusetts|United States: boston
+Seattle|Washington|United States: seattle
+Portland|Oregon|United States: portland
+Austin|Texas|United States: austin
+Houston|Texas|United States: houston
+Dallas|Texas|United States: dallas
+Miami|Florida|United States: miami
+Washington DC|District of Columbia|United States: washington dc, dc, washington d c
+Philadelphia|Pennsylvania|United States: philadelphia, philly
+New Orleans|Louisiana|United States: new orleans
+Las Vegas|Nevada|United States: las vegas, vegas
+Nashville|Tennessee|United States: nashville
+Atlanta|Georgia|United States: atlanta
+London||United Kingdom: london
+Paris||France: paris
+Rome||Italy: rome, roma
+Milan||Italy: milan
+Florence||Italy: florence
+Barcelona||Spain: barcelona
+Madrid||Spain: madrid
+Lisbon||Portugal: lisbon
+Amsterdam||Netherlands: amsterdam
+Berlin||Germany: berlin
+Copenhagen||Denmark: copenhagen
+Vienna||Austria: vienna
+Prague||Czechia: prague
+Istanbul||Turkey: istanbul
+Athens||Greece: athens
+Dubai||United Arab Emirates: dubai
+Tokyo||Japan: tokyo
+Kyoto||Japan: kyoto
+Osaka||Japan: osaka
+Seoul||South Korea: seoul
+Taipei||Taiwan: taipei
+Hong Kong||Hong Kong: hong kong
+Singapore||Singapore: singapore
+Bangkok||Thailand: bangkok
+Hanoi||Vietnam: hanoi
+Bali||Indonesia: bali
+Mumbai|Maharashtra|India: mumbai, bombay
+Delhi|Delhi|India: delhi, new delhi
+Bangalore|Karnataka|India: bangalore, bengaluru
+Kolkata|West Bengal|India: kolkata, calcutta
+Hyderabad|Telangana|India: hyderabad
+Goa|Goa|India: goa
+Sydney||Australia: sydney
+Melbourne||Australia: melbourne
+Toronto|Ontario|Canada: toronto
+Vancouver|British Columbia|Canada: vancouver
+Montreal|Quebec|Canada: montreal
+Mexico City||Mexico: mexico city, cdmx`;
+const GEO_RULES = CITY_TABLE.split("\n").flatMap(line => {
+  const [head, words] = line.split(": "), [city, state, country] = head.split("|");
+  return words.split(", ").map(w => ({ w: " " + w + " ", geo: { city, state, country } }));
+}).sort((a, b) => b.w.length - a.w.length);
+const NYC_GEO = { country: "United States", state: "New York", city: "New York City" };
+// Neighbourhood labels that are not in the five boroughs
+const OUTSIDE_NYC = { "Hoboken": ["Hoboken", "New Jersey"], "Jersey City": ["Jersey City", "New Jersey"], "Jersey Shore": ["Jersey Shore", "New Jersey"], "Hudson Valley": ["Hudson Valley", "New York"],
+  "Nyack": ["Nyack", "New York"], "Montauk": ["Montauk", "New York"], "East Hampton": ["East Hampton", "New York"], "Lake George": ["Lake George", "New York"],
+  "Palisades": ["Palisades", "New York"], "Litchfield": ["Litchfield", "Connecticut"] };
+const UNKNOWN_GEO = { country: "Unknown", state: "", city: "" };
+const geoText = t => " " + String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+const geoFrom = t => { const x = geoText(t); const r = GEO_RULES.find(r => x.includes(r.w)); return r ? r.geo : null; };
+const geoCache = new WeakMap();
+function placeGeo(p) {
+  if (p.geo && p.geo.country) return p.geo;
+  if (geoCache.has(p)) return geoCache.get(p);
+  let g = null;
+  const o = OUTSIDE_NYC[p.hood];
+  if (o) g = { country: "United States", state: o[1], city: o[0] };
+  if (!g) g = geoFrom(p.list);
+  if (!g && p.hood && p.hood !== "Various" && (HOOD2AREA.has(p.hood) || p.hood === "Bronx" || p.hood === "Staten Island")) g = NYC_GEO;
+  if (!g) { const t = geoText(p.name); g = /\b(nyc|manhattan|brooklyn|queens|bronx|new york)\b/.test(t) ? NYC_GEO : /\b(jersey city|hoboken)\b/.test(t) ? geoFrom(p.name) : null; }
+  g = g || UNKNOWN_GEO;
+  geoCache.set(p, g); return g;
+}
+const isNycArea = g => g.city === "New York City" || g.city === "Jersey City";
+function inLocation(p) {
+  const g = placeGeo(p);
+  if (vstate.preset) return isNycArea(g);
+  return (!vstate.country || g.country === vstate.country) && (!vstate.state || g.state === vstate.state) && (!vstate.city || g.city === vstate.city);
+}
+function renderLoc(per) {
+  const all = per.places.filter(p => p.cat !== "other"), geos = all.map(placeGeo);
+  if (vstate.forPerson !== per.id) {   // first time we see this person: if their list spans many places, start with the NYC area
+    vstate.forPerson = per.id; vstate.country = vstate.state = vstate.city = "";
+    const n = geos.filter(isNycArea).length; vstate.preset = n > 0 && n < geos.length;
+  }
+  const tally = (arr, f) => { const m = new Map(); arr.forEach(g => { const v = f(g); if (v) m.set(v, (m.get(v) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1]); };
+  const inCountry = geos.filter(g => !vstate.country || g.country === vstate.country), inState = inCountry.filter(g => !vstate.state || g.state === vstate.state);
+  const opts = (list, cur, any, label) => `<option value="">${any}</option>` + list.map(([v, n]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(label(v))} (${n})</option>`).join("");
+  const plain = !vstate.preset && !vstate.country && !vstate.state && !vstate.city, shown = all.filter(inLocation).length;
+  $("vLoc").innerHTML = `<button type="button" class="tg-chip ${vstate.preset ? "on" : ""}" data-p="nyc">NYC + Jersey City</button>
+    <button type="button" class="tg-chip ${plain ? "on" : ""}" data-p="all">Everywhere</button>
+    <select id="vCountry" aria-label="Country">${opts(tally(geos, g => g.country), vstate.country, "All countries", v => v === "Unknown" ? "Not sure where" : v)}</select>
+    <select id="vState" aria-label="State">${opts(tally(inCountry, g => g.state), vstate.state, "All states", v => v)}</select>
+    <select id="vCity" aria-label="City">${opts(tally(inState, g => g.city), vstate.city, "All cities", v => v)}</select>
+    <p class="hint vl-note">${shown === all.length ? `Showing all ${all.length} places.` : `Showing ${shown} of ${all.length} places. The rest are hidden from this list and your count.`} Locations are worked out from your list names and neighbourhoods, so a few may be filed under “Not sure where”.</p>`;
+}
 const visPerson = () => editable().find(p => String(p.id) === String(state.visPerson)) || editable()[0];
 function toggleVisited(per, i, value) {
   const p = per.places[i], v = value === undefined ? !p.visited : value, key = norm(p.name), touched = new Set();
@@ -1227,7 +1342,8 @@ function toggleVisited(per, i, value) {
 function renderVisitedStats() {
   const own = editable(); $("visited").hidden = !own.length; if (!own.length) return;
   const per = visPerson(); state.visPerson = per.id;
-  const items = per.places.filter(p => p.cat !== "other"), been = items.filter(p => p.visited).length, pct = items.length ? Math.round(been / items.length * 100) : 0;
+  renderLoc(per);
+  const items = per.places.filter(p => p.cat !== "other" && inLocation(p)), been = items.filter(p => p.visited).length, pct = items.length ? Math.round(been / items.length * 100) : 0;
   const food = items.filter(p => CATEGORIES[p.cat].food), foodNew = food.filter(p => !p.visited).length;
   const byCat = Object.keys(CATEGORIES).filter(k => !CATEGORIES[k].hidden).map(k => { const l = items.filter(p => p.cat === k); return [k, l.filter(p => p.visited).length, l.length]; }).filter(r => r[2]);
   $("vStats").innerHTML = `<div class="vbig"><b>${been}</b><span>of ${items.length} places visited (${pct}%)</span></div><div class="vprog"><i style="width:${pct}%"></i></div>`
@@ -1245,7 +1361,7 @@ function renderVisited(reset) {
   }
   renderVisitedStats();
   const q = $("vSearch").value.trim().toLowerCase(), cat = $("vCat").value, st = $("vStatus").value;
-  const rows = per.places.map((p, i) => ({ p, i })).filter(({ p }) => p.cat !== "other" && (!q || p.name.toLowerCase().includes(q)) && (!cat || p.cat === cat) && (!st || (st === "been" ? p.visited : !p.visited)));
+  const rows = per.places.map((p, i) => ({ p, i })).filter(({ p }) => p.cat !== "other" && (!q || p.name.toLowerCase().includes(q)) && (!cat || p.cat === cat) && inLocation(p) && (!st || (st === "been" ? p.visited : !p.visited)));
   const shown = rows.slice(0, vstate.limit);
   $("vList").innerHTML = shown.map(({ p, i }) => `<label class="vrow ${p.visited ? "on" : ""}" data-i="${i}"><input type="checkbox" ${p.visited ? "checked" : ""}>
     <span><span class="vn">${esc(p.name)}</span><span class="vm">${CATEGORIES[p.cat].icon} ${esc(CATEGORIES[p.cat].label)}${p.cat === "restaurant" && p.cuisine ? " · " + esc(ci(p.cuisine).label) : ""}${p.hood && p.hood !== "Various" ? " · " + esc(p.hood) : ""}</span></span></label>`).join("")
@@ -1458,7 +1574,10 @@ function placeFromOSM(r, been) {
   const fix = CORR[norm(name)];
   if (fix) { cat = fix.cat; cuisine = fix.cuisine; if (fix.hood != null) hood = fix.hood; }
   const tagPrice = k && k.price != null ? (k.price <= 4 ? COST_BY_LEVEL[k.price] : k.price) : null;
-  const pl = { name, list: "Added by search", note: "", cat, cuisine, hood, visited: !!been || !!VISITED[norm(name)], src: fix ? "you" : k ? "known" : "osm",
+  const town = a.city || a.town || a.village || a.municipality || a.suburb || "";
+  const geo = hoodFromLatLng(lat, lng) || /^(city of )?new york( city)?$/i.test(town) ? { country: "United States", state: "New York", city: "New York City" }
+    : { country: a.country || "Unknown", state: a.state || "", city: town };
+  const pl = { name, geo, list: "Added by search", note: "", cat, cuisine, hood, visited: !!been || !!VISITED[norm(name)], src: fix ? "you" : k ? "known" : "osm",
     tagPrice, csvCost: false, cost: null, est: false, rating: null, count: 1,
     url: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(name + " " + lat + "," + lng) };
   recost(pl); return pl;
@@ -1544,6 +1663,16 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
     toggleVisited(visPerson(), +row.dataset.i, e.target.checked); row.classList.toggle("on", e.target.checked);
   });
   ["vSearch", "vCat", "vStatus"].forEach(id => $(id).addEventListener("input", () => { vstate.limit = 80; renderVisited(); }));
+  $("vLoc").addEventListener("click", e => {
+    const b = e.target.closest("[data-p]"); if (!b) return;
+    vstate.preset = b.dataset.p === "nyc"; vstate.country = vstate.state = vstate.city = ""; vstate.limit = 80; renderVisited();
+  });
+  $("vLoc").addEventListener("change", e => {
+    const id = e.target.id; if (!/^v(Country|State|City)$/.test(id)) return;
+    vstate.preset = false; vstate[id.slice(1).toLowerCase()] = e.target.value;
+    if (id === "vCountry") vstate.state = vstate.city = ""; if (id === "vState") vstate.city = "";
+    vstate.limit = 80; renderVisited();
+  });
   $("vMore").addEventListener("click", () => { vstate.limit += 80; renderVisited(); });
   $("insPeople").addEventListener("click", e => { const b = e.target.closest(".tg-chip"); if (!b) return; state.insight = b.dataset.id; insSig = ""; renderInsights(); });
   $("tgPeople").addEventListener("click", e => {
