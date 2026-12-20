@@ -731,6 +731,7 @@ function applyMyTag(p) {
   if (t.geo) p.geo = t.geo;
   if (t.userPrice != null) p.userPrice = t.userPrice;
   if (t.myRating) p.myRating = t.myRating;
+  if (t.want && !p.visited) p.myWant = true;
 }
 // Estimated prices follow the category, so recompute them when a category is corrected.
 function recost(p) {
@@ -766,7 +767,7 @@ function buildPlaces(rows, listName) {
     cuisine = cuisine || c.cuisine;
     let src = c.src;
     const fix = CORR[norm(c.canon)];
-    if (fix) { cat = fix.cat; cuisine = fix.cuisine; src = "you"; }
+    if (fix) { cat = fix.cat; cuisine = fix.cuisine; src = fix.by || "you"; }
     let hood = hoodOf(c.canon, name); if (fix && fix.hood != null) hood = fix.hood;
     const level = parseInt(r.price_level, 10);
     const csvCost = r.avg_cost ? parseFloat(r.avg_cost) : COST_BY_LEVEL[level] ?? null;
@@ -799,7 +800,7 @@ const ci = k => CUISINES[k] || { label: k ? k.charAt(0).toUpperCase() + k.slice(
 
 // Only restaurants use cuisine. Every category can be narrowed by neighbourhood; food categories also by budget.
 function recommend(places, cat, cuisines, budget, hood, visit) {
-  const pool = places.filter(p => p.cat === cat && (!hood || areaKey(p.hood) === hood) && (!visit || (visit === "been" ? p.visited : !p.visited)));
+  const pool = places.filter(p => p.cat === cat && (!hood || areaKey(p.hood) === hood) && (!visit || (visit === "been" ? p.visited : visit === "want" ? p.myWant && !p.visited : !p.visited)));
   const food = CATEGORIES[cat].food, rest = cat === "restaurant";
   const counts = {}; places.filter(p => p.cat === "restaurant").forEach(p => { if (p.cuisine) counts[p.cuisine] = (counts[p.cuisine] || 0) + 1; });
   const maxC = Math.max(1, ...Object.values(counts));
@@ -812,9 +813,9 @@ function recommend(places, cat, cuisines, budget, hood, visit) {
       const bs = budgetScore(p.cost, budget); if (bs === null) continue;
       const aff = rest ? (p.cuisine ? counts[p.cuisine] / maxC : 0.3) : 0.5;   // how much this person gravitates to this cuisine
       const rt = p.myRating ?? p.rating, rs = rt != null ? rt / 5 : 0.5;
-      score = 0.34 * cs + 0.2 * bs + 0.14 * aff + 0.14 * rep + 0.08 * rs + 0.05 * note;
+      score = 0.34 * cs + 0.2 * bs + 0.14 * aff + 0.14 * rep + 0.08 * rs + 0.05 * note + (p.myWant ? 0.08 : 0);
       exact = !rest || cs === 1;
-    } else score = 0.7 * rep + 0.3 * note;
+    } else score = 0.7 * rep + 0.3 * note + (p.myWant ? 0.08 : 0);
     out.push({ p, exact, score: score + tieBreak(p.name) * 0.01 });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, 3);
@@ -885,12 +886,13 @@ function overlap(pers, cat, cuisines, budget, hood, visit) {
     if (p.cat !== cat || (hood && areaKey(p.hood) !== hood)) return;
     if (food && (budgetScore(p.cost, budget) === null || (rest && !cuisineScore(p, cuisines)))) return;
     const k = norm(p.name), e = cand.get(k) || { p, who: new Set(), been: new Set(), reps: 0, fav: 0 };
-    e.who.add(i); if (p.visited) e.been.add(i); e.reps += Math.min(p.count, 4) / 4; e.fav = Math.max(e.fav, noteScore(p.note)); cand.set(k, e);
+    e.who.add(i); if (p.visited) e.been.add(i); if (p.myWant) e.wants = (e.wants || 0) + 1; e.reps += Math.min(p.count, 4) / 4; e.fav = Math.max(e.fav, noteScore(p.note)); cand.set(k, e);
   }));
   const out = [];
   for (const e of cand.values()) {
     // for groups: "not yet" = none of the people who saved it have been; "been there" = at least one has
-    if ((visit === "been" && !e.been.size) || (visit === "new" && e.been.size)) continue;
+    if ((visit === "been" && !e.been.size) || ((visit === "new" || visit === "want") && e.been.size)) continue;
+    if (visit === "want" && !e.wants) continue;   // at least one of you has it on a want-to-go list
     const p = e.p;
     // how much each person gravitates to this cuisine (restaurants) or area (everything else)
     const aff = prof.map(x => rest ? (p.cuisine ? (x.c[p.cuisine] || 0) / x.cm : 0.3) : (p.hood ? (x.a[areaKey(p.hood)] || 0) / x.am : 0.3));
@@ -1059,8 +1061,8 @@ function renderBudget() {
   el.style.setProperty("--fill", ((state.budget - el.min) / (el.max - el.min) * 100) + "%");
 }
 /* ---------- One "been there" filter shared by every section ---------- */
-const VIS_OPTS = [["", "All places"], ["been", "Places I've been to"], ["new", "Places I've not been to"]];
-const visOK = p => !state.visit || (state.visit === "been" ? !!p.visited : !p.visited);
+const VIS_OPTS = [["", "All places"], ["been", "Places I've been to"], ["new", "Places I've not been to"], ["want", "Want to go"]];
+const visOK = p => !state.visit || (state.visit === "been" ? !!p.visited : state.visit === "want" ? !!p.myWant && !p.visited : !p.visited);
 function syncVisControls() {
   document.querySelectorAll(".vis-seg").forEach(el => {
     el.innerHTML = VIS_OPTS.map(([v, l]) => `<button type="button" class="sg${state.visit === v ? " on" : ""}" data-v="${v}">${l}</button>`).join("");
@@ -1078,7 +1080,7 @@ function renderPersonasCore() {
   if (state.category === "restaurant") parts.push(wanted || "any cuisine");
   parts.push(state.city ? cityLabel(state.city) + (state.hood ? " · " + state.hood : "") : "any city");
   parts.push(food ? `up to $${state.budget} per person` : "budget doesn't apply");
-  if (state.visit) parts.push(state.visit === "been" ? "places you've been" : "somewhere new");
+  if (state.visit) parts.push(state.visit === "been" ? "places you've been" : state.visit === "want" ? "your want-to-go list" : "somewhere new");
   $("filterNote").textContent = state.personas.length ? parts.join(" · ") : "";
   if (!state.personas.length) { $("personas").innerHTML = `<div class="empty big">Add someone at the table above to see their taste and top three.</div>`; return; }
   $("personas").innerHTML = state.personas.map((per, idx) => {
@@ -1104,6 +1106,7 @@ function renderPersonasCore() {
         if (p.myRating != null) bits.push("you: " + p.myRating + "★"); else if (p.rating != null) bits.push(p.rating.toFixed(1) + "★");
         if (p.count > 1) bits.push(`saved ${p.count}×`);
         if (noteScore(p.note) === 1) bits.push("a favourite");
+        if (p.myWant) bits.push("♥ want to go");
         if (p.visited) bits.push("✓ been there");
         if (p.list) bits.push(p.list);
         return `<div class="pick"><div class="n">${i + 1}</div><div><h5>${esc(p.name)}</h5>
@@ -1126,7 +1129,7 @@ const cuisineFromText = t => { t = t.trim().toLowerCase(); if (!t) return ""; fo
 const cuiCell = p => p.cat === "restaurant"
   ? `<input class="rv-cui" list="cuisineList" value="${esc(cuiDisplay(p.cuisine))}" placeholder="pick or type…">` : `<span class="dash">—</span>`;
 const showCui = () => ["", "restaurant"].includes($("rvCat").value);
-const srcLabel = p => p.src === "you" ? "✓ checked by you" : p.src === "guess" ? "guessed" : p.src === "osm" ? "from map data" : "hand-tagged";
+const srcLabel = p => p.src === "you" ? "✓ checked by you" : p.src === "llm" ? "AI-tagged" : p.src === "guess" ? "guessed" : p.src === "osm" ? "from map data" : "hand-tagged";
 
 function renderReview(resetPerson) {
   $("review").hidden = !editable().length;
@@ -1221,7 +1224,7 @@ async function rpc(fn, args) {
 }
 // What leaves the device: no raw notes, only a favourite/avoid flag, so private comments stay private.
 const compact = places => places.map(p => ({ name: p.name, list: p.list, cat: p.cat, cuisine: p.cuisine, hood: p.hood, geo: p.geo, cost: p.cost, est: p.est, tagPrice: p.tagPrice,
-  csvCost: p.csvCost, rating: p.rating, userPrice: p.userPrice, myRating: p.myRating, count: p.count, visited: !!p.visited, src: p.src, url: p.url, note: noteScore(p.note) === 1 ? "favorite" : noteScore(p.note) === 0 ? "avoid" : "" }));
+  csvCost: p.csvCost, rating: p.rating, userPrice: p.userPrice, myRating: p.myRating, myWant: p.myWant, count: p.count, visited: !!p.visited, src: p.src, url: p.url, note: noteScore(p.note) === 1 ? "favorite" : noteScore(p.note) === 0 ? "avoid" : "" }));
 const groupMsg = m => { const el = $("groupMsg"); if (el) el.textContent = m || ""; };
 const inviteLink = () => location.href.split("#")[0] + "#g=" + state.group;
 function setGroup(code) {
@@ -1415,7 +1418,7 @@ function renderLoc(per) {
 const visPerson = () => editable().find(p => String(p.id) === String(state.visPerson)) || editable()[0];
 function toggleVisited(per, i, value) {
   const p = per.places[i], v = value === undefined ? !p.visited : value, key = norm(p.name), touched = new Set();
-  state.personas.forEach(pp => { if (isMine(pp)) pp.places.forEach(q => { if (norm(q.name) === key) { q.visited = v; touched.add(pp); } }); });
+  state.personas.forEach(pp => { if (isMine(pp)) pp.places.forEach(q => { if (norm(q.name) === key) { q.visited = v; if (v) q.myWant = undefined; touched.add(pp); } }); });   // once you've been, it is no longer a want-to-go
   rememberVisited(p.name, v); save(); touched.forEach(queueSync);
   renderPersonas();   // picks, insights and the counts all update straight away
 }
@@ -1432,12 +1435,14 @@ function renderVisitedStats() {
     + `<p class="hint" style="margin:12px 0 0">${items.length - been} still to try${food.length ? ` · ${foodNew} of your ${food.length} food and drink places are new to you` : ""}.</p>`;
 }
 const NEEDS = {
+  want: p => !!p.myWant,
   hood: p => !p.hood,
   price: p => CATEGORIES[p.cat].food && p.userPrice == null,
   rate: p => p.visited && p.myRating == null,
 };
 NEEDS.any = p => NEEDS.hood(p) || NEEDS.price(p) || NEEDS.rate(p);
-const TAG_OPTS = [["", "All places"], ["hood", "Needs neighbourhood"], ["price", "Needs your price"], ["rate", "Visited, not rated"], ["any", "Needs any tag"]];
+const TAG_OPTS = [["", "All places"], ["hood", "Needs neighbourhood"], ["price", "Needs your price"], ["rate", "Visited, not rated"], ["any", "Needs any tag"], ["want", "Want to go"]];
+const LLMSUG = new Map();   // type and cuisine tags from the AI file, waiting for you to apply them
 const SUGG = new Map();   // neighbourhood suggestions from the map, waiting for you to accept them
 let lookup = { running: false, stop: false, done: 0, total: 0 };
 const tagHoods = () => [...new Set([...AREAS.flatMap(a => a.hoods), ...Object.keys(OUTSIDE_NYC), ...state.personas.flatMap(p => p.places.map(q => q.hood))].filter(h => h && h !== "Various"))].sort();
@@ -1447,11 +1452,13 @@ function tagMeta(p) {
   bits.push(p.hood && p.hood !== "Various" ? esc(p.hood) : p.hood ? "chain, various" : `<span class="vtag miss">no neighbourhood</span>`);
   if (CATEGORIES[p.cat].food) bits.push(p.userPrice != null ? `$${Math.round(p.userPrice)}` : p.cost != null ? `<span class="vtag miss">~$${Math.round(p.cost)} est.</span>` : "");
   if (p.myRating) bits.push(`<span class="vtag" style="color:#d9962b">${stars(p.myRating)}</span>`);
+  if (p.myWant) bits.push(`<span class="vtag" style="color:#a8453b">♥ want to go</span>`);
   return bits.filter(Boolean).join(" · ");
 }
 function tagPanel(p, i) {
   const food = CATEGORIES[p.cat].food, lv = Object.entries(COST_BY_LEVEL).find(([, v]) => v === p.userPrice), sg = SUGG.get(norm(p.name));
   return `<div class="vpanel" data-i="${i}">
+    ${p.visited ? "" : `<div class="vp-row"><span class="vp-l">Want to go?</span><button type="button" class="opt ${p.myWant ? "on" : ""}" data-a="want">${p.myWant ? "♥ On my want-to-go list" : "♡ Add to my want-to-go list"}</button></div>`}
     <div class="vp-row"><span class="vp-l">Your rating</span>${[1, 2, 3, 4, 5].map(n => `<button type="button" class="star ${p.myRating >= n ? "on" : ""}" data-star="${n}" aria-label="${n} star${n > 1 ? "s" : ""}">★</button>`).join("")}
       ${p.myRating ? `<button type="button" class="ok" data-a="unrate">clear</button>` : `<span class="vp-msg">tap a star</span>`}</div>
     ${food ? `<div class="vp-row"><span class="vp-l">Price per person</span>${["$", "$$", "$$$", "$$$$"].map((l, k) => `<button type="button" class="opt ${lv && +lv[0] === k + 1 ? "on" : ""}" data-price="${COST_BY_LEVEL[k + 1]}" title="about $${COST_BY_LEVEL[k + 1]} a head">${l}</button>`).join("")}
@@ -1473,6 +1480,7 @@ function applyTag(per, i, patch) {
     if (norm(q.name) !== key) return;
     if ("userPrice" in patch) { q.userPrice = patch.userPrice == null || patch.userPrice === "" ? undefined : patch.userPrice; recost(q); }
     if ("myRating" in patch) q.myRating = patch.myRating || undefined;
+    if ("want" in patch) q.myWant = patch.want ? true : undefined;
     if ("hood" in patch) {
       q.hood = patch.hood || hoodOf(q.name, q.name);
       if (patch.geo) q.geo = patch.geo; else delete q.geo;   // the place now follows the neighbourhood you chose
@@ -1520,10 +1528,35 @@ function importLookups(per, data) {
   });
   return `Loaded ${high} confident and ${medium} to check, ${none} with no match${skipped ? `, ${skipped} already had a neighbourhood` : ""}.`;
 }
+function importLLM(per, tags) {
+  let high = 0, other = 0, same = 0, skipped = 0;
+  per.places.forEach(p => {
+    const t = tags[foldKey(p.name)]; if (!t) return;
+    if (p.src !== "guess") { skipped++; return; }   // hand-tagged, map-tagged and your own fixes are never overwritten
+    if (t.confidence !== "high") { other++; return; }
+    if (t.type === p.cat && (t.type !== "restaurant" || (t.cuisine || "") === (p.cuisine || ""))) { same++; return; }
+    LLMSUG.set(norm(p.name), t); high++;
+  });
+  return `AI tags: ${high} confident changes ready, ${same} already matched, ${other} not confident enough to use, ${skipped} left alone because they were already tagged.`;
+}
+function applyLLM(per) {
+  let n = 0;
+  per.places.forEach(p => {
+    const t = LLMSUG.get(norm(p.name)); if (!t || p.src !== "guess") return;
+    state.personas.forEach(pp => { if (isMine(pp)) pp.places.forEach(q => {
+      if (norm(q.name) !== norm(p.name)) return;
+      q.cat = t.type; q.cuisine = t.type === "restaurant" ? t.cuisine || "" : ""; q.src = "llm"; recost(q);
+    }); });
+    CORR[norm(p.name)] = { cat: t.type, cuisine: t.type === "restaurant" ? t.cuisine || "" : "", hood: p.hood, by: "llm" }; n++;
+  });
+  LLMSUG.clear(); try { localStorage.setItem(CORR_KEY, JSON.stringify(CORR)); } catch (e) {}
+  save(); state.personas.filter(isMine).forEach(queueSync); return n;
+}
 function renderBatch(per, rows) {
   const el = $("vBatch"); if (!el) return;
   const missing = rows.filter(({ p }) => NEEDS.hood(p) && !SUGG.has(norm(p.name)));
   const ready = per.places.filter(p => { const g = SUGG.get(norm(p.name)); return g && g.hood && !p.hood && g.conf !== "medium"; });
+  const llmN = per.places.filter(p => LLMSUG.has(norm(p.name)) && p.src === "guess").length;
   const check = per.places.filter(p => { const g = SUGG.get(norm(p.name)); return g && g.hood && !p.hood && g.conf === "medium"; }).length;
   let h = "";
   if (lookup.running) h += `<span>Looking up neighbourhoods… ${lookup.done} of ${lookup.total}</span><button type="button" class="ok" data-b="stop" style="margin:0">Stop</button>`;
@@ -1532,6 +1565,7 @@ function renderBatch(per, rows) {
     if (ready.length) h += `<button type="button" class="ok" data-b="acceptall" style="margin:0">Accept ${ready.length} confident suggestion${ready.length > 1 ? "s" : ""}</button>`;
     if (check) h += `<span>${check} more need a quick look: tap “Use …?” on the row.</span>`;
   }
+  if (llmN && !lookup.running) h += `<button type="button" class="ok" data-b="applyllm" style="margin:0">Apply ${llmN} AI type and cuisine tag${llmN > 1 ? "s" : ""}</button>`;
   h += `<label class="ok" style="margin:0;cursor:pointer">Import lookup file<input type="file" id="vImportFile" accept=".json,application/json" hidden></label>${vstate.importMsg ? `<span>${esc(vstate.importMsg)}</span>` : ""}`;
   el.innerHTML = h; el.hidden = false;
 }
@@ -1593,7 +1627,7 @@ function renderInsights() {
   const sig = state.visit + "|" + per.id + "|" + JSON.stringify(per.places.map(p => [p.cat, p.cuisine, p.hood, p.cost, p.count, p.list]));
   if (sig === insSig) return; insSig = sig;
   const I = insights(per), tot = I.all.length;
-  if (!tot) { $("insBody").innerHTML = `<div class="empty big">${state.visit ? `No ${state.visit === "been" ? "visited" : "unvisited"} places for ${esc(per.name)} yet.` : `No sorted places yet for ${esc(per.name)}.`}</div>`; return; }
+  if (!tot) { $("insBody").innerHTML = `<div class="empty big">${state.visit ? `No ${state.visit === "been" ? "visited" : state.visit === "want" ? "want-to-go" : "unvisited"} places for ${esc(per.name)} yet.` : `No sorted places yet for ${esc(per.name)}.`}</div>`; return; }
   const money = v => v == null ? "–" : "$" + Math.round(v);
   const bmax = Math.max(1, ...I.bands.map(b => b[1])), boroTot = I.boros.reduce((a, b) => a + b[1], 0);
   $("insBody").innerHTML = `
@@ -1873,13 +1907,14 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
   ["vSearch", "vCat", "vTag"].forEach(id => $(id).addEventListener("input", () => { vstate.limit = 80; vstate.open = -1; renderVisited(); }));
   $("vBatch").addEventListener("change", async e => {
     if (e.target.id !== "vImportFile" || !e.target.files[0]) return;
-    try { vstate.importMsg = importLookups(visPerson(), JSON.parse(await e.target.files[0].text())); }
+    try { const d = JSON.parse(await e.target.files[0].text()); vstate.importMsg = d.kind === "llm_tags" ? importLLM(visPerson(), d.tags) : importLookups(visPerson(), d); }
     catch (err) { vstate.importMsg = "That file didn't look right: " + err.message; }
     renderVisited();
   });
   $("vBatch").addEventListener("click", e => {
     const b = e.target.closest("[data-b]"); if (!b) return; const per = visPerson();
     if (b.dataset.b === "stop") { lookup.stop = true; return; }
+    if (b.dataset.b === "applyllm") { const n = applyLLM(per); vstate.importMsg = `Applied ${n} AI tag${n === 1 ? "" : "s"}. They show as “AI-tagged” in the sorting check, and you can still fix any of them.`; renderAll(); return; }
     if (b.dataset.b === "lookup") {
       const q = $("vSearch").value.trim().toLowerCase(), cat = $("vCat").value;
       runLookup(per, per.places.map((p, i) => ({ p, i })).filter(({ p }) => p.cat !== "other" && (!q || p.name.toLowerCase().includes(q)) && (!cat || p.cat === cat) && inLocation(p) && visOK(p) && (!$("vTag").value || NEEDS[$("vTag").value](p))));
@@ -1898,6 +1933,7 @@ if (typeof document !== "undefined" && document.getElementById("cuisines")) {
     if (t.dataset.price) return applyTag(per, i, { userPrice: p.userPrice === +t.dataset.price ? null : +t.dataset.price });
     const a = t.dataset.a; if (!a) return;
     if (a === "unrate") applyTag(per, i, { myRating: null });
+    if (a === "want") applyTag(per, i, { want: !p.myWant });
     if (a === "unprice") applyTag(per, i, { userPrice: null });
     if (a === "done") { vstate.open = -1; renderVisited(); }
     if (a === "accept") { const g = SUGG.get(norm(p.name)); if (g && g.hood) { applyTag(per, i, { hood: g.hood, geo: g.geo }); SUGG.delete(norm(p.name)); } }
