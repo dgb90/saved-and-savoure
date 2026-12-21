@@ -1,4 +1,4 @@
-# Saved & Savoured: product requirements document
+# Saved & Savoured: PRD
 
 *A personal product I designed and built to turn my Google Maps saved places into decisions: where I've been, what I loved, and where my friends and I would all want to eat.*
 
@@ -13,13 +13,11 @@ I moved to the US and started saving every place I wanted to try or had loved. A
 
 So I built a tool that takes my Google Maps saves, lets me tag each place once (been there, my rating, price, neighbourhood), sorts everything into types and cuisines, writes me a short read of my own taste, and compares my list with friends' lists to find places we'd all enjoy.
 
-The most interesting part wasn't the build. It was finding out that the "obvious" design (read my saved places through an API) is blocked, and then deciding what to build instead.
-
 ---
 
 ## 1. Problem statement
 
-I love to travel and to explore new places in a city. Since moving to the US I have been going out a lot and saving every place I go to or want to go to. Google Maps is great for saving places, but it has no way to filter saved places by:
+I love to explore new places in a city. Since moving to the US I have been going out a lot and saving every place I go to or want to go to. Google Maps is great for saving places, but it has no way to filter saved places by:
 
 1. **whether I've been there**,
 2. **how much I liked it**, and, most importantly,
@@ -216,14 +214,14 @@ Separately, I built an evaluation for the recommender in a project called **Rest
 
 ---
 
-## 10. What I learned (the interview section)
+## 10. What I learned
 
 - **Check feasibility before designing.** My first idea hinged on an API that doesn't exist for this purpose. Researching it first meant I could change the plan in an afternoon instead of discovering it after weeks of work.
 - **Separate the value from the plumbing.** The product's value is tagging, taste and overlap. Import is plumbing, so I used a worse-but-working import and shipped the value.
 - **Rules before LLMs.** Where a rule is right, it's cheaper, faster and testable. I add an LLM only where I can show it improves a measured number.
-- **Say what you haven't measured.** I know my tagging accuracy is unmeasured, and I wrote down how I'll measure it instead of claiming it's good.
+- **What I haven't measured.** I know my tagging accuracy is unmeasured, and I wrote down how I'll measure it instead of claiming it's good.
 - **A more complex system isn't automatically better.** In my evaluation, the multi-stage pipeline lost to a single well-written prompt. I kept the finding and the simpler design.
-- **Privacy as a design input.** Deciding what *not* to sync (raw notes) and what never goes to the browser (the AI key) shaped the architecture early.
+- **Privacy as a design input.** Deciding what *not* to sync  and what never goes to the browser (the AI key) shaped the architecture early.
 
 ---
 
